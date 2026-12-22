@@ -1,0 +1,1335 @@
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/chinzhuoxuan3-byte/Ys-Hub/refs/heads/main/imgui_lib.lua"))()
+
+local Players = game:GetService("Players")
+local CollectionService = game:GetService("CollectionService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+local Running = true
+local Entries = {}
+
+local Config = {
+	Master = true,
+	ScanInterval = 1,
+	UpdateInterval = 0.1,
+	HighlightLimit = 28,
+	Font = Enum.Font.GothamBold,
+	StrokeTransparency = 0.4
+}
+
+local Fonts = {
+	["粗体"] = Enum.Font.GothamBold,
+	["代码"] = Enum.Font.Code,
+	["无衬线"] = Enum.Font.SourceSansBold,
+	["街机"] = Enum.Font.Arcade
+}
+
+local function humanoidConfig(color)
+	return {
+		Enabled = false,
+		Mode = "全部",
+		Style = "两者",
+		ShowName = true,
+		ShowDistance = true,
+		ShowHealth = true,
+		MultiLine = true,
+		HideDead = true,
+		MaxDistance = 1500,
+		TextSize = 14,
+		TextOffset = 0.5,
+		Color = color,
+		TextColor = Color3.fromRGB(255, 255, 255),
+		FillTransparency = 0.75,
+		OutlineTransparency = 0
+	}
+end
+
+local function objectConfig(color)
+	return {
+		Enabled = false,
+		Mode = "全部",
+		Style = "两者",
+		ShowName = true,
+		ShowDistance = true,
+		MultiLine = true,
+		MaxDistance = 1500,
+		TextSize = 14,
+		TextOffset = 0.5,
+		Color = color,
+		TextColor = Color3.fromRGB(255, 255, 255),
+		FillTransparency = 0.75,
+		OutlineTransparency = 0
+	}
+end
+
+local Cats = {
+	Npcs = {Path = "Npcs", Kind = "Humanoid", Cfg = humanoidConfig(Color3.fromRGB(255, 170, 60))},
+	Guards = {Path = "Guards", Kind = "Humanoid", Cfg = humanoidConfig(Color3.fromRGB(80, 160, 255))},
+	Police = {Path = "Police", Kind = "Humanoid", Cfg = humanoidConfig(Color3.fromRGB(255, 70, 70))},
+	Atms = {Path = "Town.Atms", Kind = "Object", Cfg = objectConfig(Color3.fromRGB(80, 230, 130))},
+	Cars = {Path = "Town.Cars", Kind = "Object", Cfg = objectConfig(Color3.fromRGB(180, 120, 255))},
+	Loot = {Path = "Loot", Kind = "Loot", Cfg = {
+		Enabled = false,
+		Mode = "全部",
+		Style = "两者",
+		ShowName = true,
+		ShowPrice = true,
+		ShowDistance = true,
+		ShowKind = false,
+		MultiLine = true,
+		HideHeld = true,
+		IndexOnly = false,
+		IndexMark = true,
+		IndexColor = Color3.fromRGB(255, 60, 200),
+		MaxDistance = 800,
+		MinValue = 0,
+		MaxValue = 0,
+		Whitelist = {},
+		Blacklist = {},
+		ValueColors = false,
+		MidValue = 100,
+		HighValue = 500,
+		LowColor = Color3.fromRGB(200, 200, 200),
+		MidColor = Color3.fromRGB(80, 200, 255),
+		HighColor = Color3.fromRGB(255, 215, 60),
+		TextSize = 13,
+		TextOffset = 0.5,
+		Color = Color3.fromRGB(255, 220, 90),
+		TextColor = Color3.fromRGB(255, 255, 255),
+		FillTransparency = 0.7,
+		OutlineTransparency = 0
+	}}
+}
+
+local Root = Instance.new("Folder")
+Root.Name = "ESP_" .. tostring(math.random(100000, 999999))
+local okParent = pcall(function()
+	Root.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+end)
+if not okParent or not Root.Parent then
+	Root.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function resolvePath(path)
+	local node = workspace
+	for segment in path:gmatch("[^%.]+") do
+		node = node and node:FindFirstChild(segment)
+	end
+	return node
+end
+
+local function parseKeywords(text)
+	local list = {}
+	text = tostring(text or ""):gsub("，", ","):lower()
+	for word in text:gmatch("[^,]+") do
+		word = word:match("^%s*(.-)%s*$")
+		if word ~= "" then
+			table.insert(list, word)
+		end
+	end
+	return list
+end
+
+local function matchAny(hay, list)
+	for _, word in list do
+		if string.find(hay, word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local IndexState = {
+	All = {},
+	Missing = {},
+	List = {},
+	Ready = false,
+	Stamp = -math.huge
+}
+
+local function indexKey(text)
+	return (tostring(text or ""):lower():gsub("[%s_%-]", ""))
+end
+
+local function refreshIndex(force)
+	local now = os.clock()
+	if not force and now - IndexState.Stamp < 1 then
+		return
+	end
+	IndexState.Stamp = now
+	local node = LocalPlayer:FindFirstChild("PlayerGui")
+	for _, name in {"ShopGui", "Monitor", "Screen", "Index", "Grid", "Cards"} do
+		node = node and node:FindFirstChild(name)
+	end
+	if not node then
+		IndexState.Ready = false
+		return
+	end
+	local all, missing, list = {}, {}, {}
+	for _, card in node:GetChildren() do
+		if card:IsA("GuiObject") then
+			local key = indexKey(card.Name)
+			all[key] = true
+			for _, child in card:GetChildren() do
+				if child:IsA("TextLabel") and child.Text == "???" then
+					missing[key] = true
+					table.insert(list, card.Name)
+					break
+				end
+			end
+		end
+	end
+	table.sort(list)
+	IndexState.All = all
+	IndexState.Missing = missing
+	IndexState.List = list
+	IndexState.Ready = next(all) ~= nil
+end
+
+local function indexStatus(model)
+	local raws = {model:GetAttribute("Template"), model:GetAttribute("Kind"), model.Name, model:GetAttribute("DisplayName")}
+	for _, raw in raws do
+		local key = indexKey(raw)
+		local candidates = {key, key .. "s", (key:gsub("s$", ""))}
+		for _, candidate in candidates do
+			if IndexState.Missing[candidate] then
+				return "missing"
+			end
+			if IndexState.All[candidate] then
+				return "found"
+			end
+		end
+	end
+	return nil
+end
+
+local function isLoot(model)
+	return CollectionService:HasTag(model, "Loot")
+		or model:GetAttribute("Value") ~= nil
+		or model:GetAttribute("Kind") ~= nil
+		or model:GetAttribute("DisplayName") ~= nil
+end
+
+local function collectLoot(parent, out)
+	for _, child in parent:GetChildren() do
+		if child:IsA("Model") then
+			if isLoot(child) then
+				out[child] = true
+			else
+				collectLoot(child, out)
+			end
+		elseif child:IsA("Folder") then
+			collectLoot(child, out)
+		end
+	end
+end
+
+local function collectHumanoids(parent, out)
+	for _, child in parent:GetChildren() do
+		if child:IsA("Model") then
+			if child:FindFirstChildOfClass("Humanoid") then
+				if child ~= LocalPlayer.Character then
+					out[child] = true
+				end
+			else
+				collectHumanoids(child, out)
+			end
+		elseif child:IsA("Folder") then
+			collectHumanoids(child, out)
+		end
+	end
+end
+
+local function collectObjects(parent, out)
+	for _, child in parent:GetChildren() do
+		if child:IsA("Model") or child:IsA("BasePart") then
+			out[child] = true
+		elseif child:IsA("Folder") then
+			collectObjects(child, out)
+		end
+	end
+end
+
+local function getBounds(inst)
+	if inst:IsA("Model") then
+		return inst:GetBoundingBox()
+	end
+	return inst.CFrame, inst.Size
+end
+
+local function pickAdornee(inst, isHumanoid)
+	if inst:IsA("BasePart") then
+		return inst
+	end
+	if isHumanoid then
+		local head = inst:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			return head
+		end
+	end
+	if inst.PrimaryPart then
+		return inst.PrimaryPart
+	end
+	return inst:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function destroyEntry(inst)
+	local entry = Entries[inst]
+	if entry then
+		entry.Highlight:Destroy()
+		entry.Box:Destroy()
+		entry.Billboard:Destroy()
+		Entries[inst] = nil
+	end
+end
+
+local function newEntry(inst, key)
+	local isHumanoid = Cats[key].Kind == "Humanoid"
+	local adornee = pickAdornee(inst, isHumanoid)
+	if not adornee then
+		return nil
+	end
+	local _, size = getBounds(inst)
+	local half = isHumanoid and size.Y / 2 or math.max(size.X, size.Y, size.Z) / 2
+
+	local highlight = Instance.new("Highlight")
+	highlight.Adornee = inst
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Enabled = false
+	highlight.Parent = Root
+
+	local box = Instance.new("BoxHandleAdornment")
+	box.Adornee = adornee
+	box.AlwaysOnTop = true
+	box.ZIndex = 5
+	box.Size = Vector3.new(1, 1, 1)
+	box.Visible = false
+	box.Parent = Root
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.AlwaysOnTop = true
+	billboard.LightInfluence = 0
+	billboard.Size = UDim2.fromOffset(300, 200)
+	billboard.Adornee = adornee
+	billboard.Enabled = false
+	billboard.Parent = Root
+
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 0.5)
+	label.Position = UDim2.fromScale(0, 0)
+	label.TextYAlignment = Enum.TextYAlignment.Bottom
+	label.TextStrokeColor3 = Color3.new(0, 0, 0)
+	label.Text = ""
+	label.Parent = billboard
+
+	local entry = {
+		Model = inst,
+		Key = key,
+		Adornee = adornee,
+		Half = half,
+		Highlight = highlight,
+		Box = box,
+		Billboard = billboard,
+		Label = label,
+		Humanoid = inst:FindFirstChildOfClass("Humanoid")
+	}
+	Entries[inst] = entry
+	return entry
+end
+
+local function compose(first, rest, multi)
+	local sep = " | "
+	if multi then
+		local out = {}
+		if first then
+			table.insert(out, first)
+		end
+		if #rest > 0 then
+			table.insert(out, table.concat(rest, sep))
+		end
+		return table.concat(out, "\n")
+	end
+	local all = {}
+	if first then
+		table.insert(all, first)
+	end
+	for _, item in rest do
+		table.insert(all, item)
+	end
+	return table.concat(all, sep)
+end
+
+local function describeHumanoid(entry, cfg, dist)
+	local hum = entry.Humanoid
+	if not hum or hum.Parent ~= entry.Model then
+		hum = entry.Model:FindFirstChildOfClass("Humanoid")
+		entry.Humanoid = hum
+	end
+	if cfg.HideDead and hum and hum.Health <= 0 then
+		return false
+	end
+	local rest = {}
+	if cfg.ShowHealth and hum then
+		table.insert(rest, string.format("HP %d/%d", math.floor(hum.Health + 0.5), math.floor(hum.MaxHealth + 0.5)))
+	end
+	if cfg.ShowDistance then
+		table.insert(rest, math.floor(dist + 0.5) .. "m")
+	end
+	local first = cfg.ShowName and entry.Model.Name or nil
+	return true, compose(first, rest, cfg.MultiLine), cfg.Color
+end
+
+local function describeObject(entry, cfg, dist)
+	local rest = {}
+	if cfg.ShowDistance then
+		table.insert(rest, math.floor(dist + 0.5) .. "m")
+	end
+	local first = cfg.ShowName and tostring(entry.Model:GetAttribute("DisplayName") or entry.Model.Name) or nil
+	return true, compose(first, rest, cfg.MultiLine), cfg.Color
+end
+
+local function describeLoot(entry, cfg, dist)
+	local model = entry.Model
+	if cfg.HideHeld and model:GetAttribute("HeldBy") then
+		return false
+	end
+	local status
+	if cfg.IndexOnly or cfg.IndexMark then
+		refreshIndex(false)
+		status = IndexState.Ready and indexStatus(model) or nil
+	end
+	if cfg.IndexOnly and status ~= "missing" then
+		return false
+	end
+	local name = tostring(model:GetAttribute("DisplayName") or model.Name)
+	local kind = model:GetAttribute("Kind")
+	local value
+	if model:GetAttribute("NoSell") then
+		value = model:GetAttribute("FreeValue") or model:GetAttribute("Value") or 0
+	else
+		value = model:GetAttribute("Value") or 0
+	end
+	value = tonumber(value) or 0
+	if value < cfg.MinValue then
+		return false
+	end
+	if cfg.MaxValue > 0 and value > cfg.MaxValue then
+		return false
+	end
+	local hay = (name .. " " .. tostring(kind or "") .. " " .. model.Name):lower()
+	if #cfg.Whitelist > 0 and not matchAny(hay, cfg.Whitelist) then
+		return false
+	end
+	if #cfg.Blacklist > 0 and matchAny(hay, cfg.Blacklist) then
+		return false
+	end
+	local rest = {}
+	if cfg.ShowPrice and value > 0 then
+		table.insert(rest, "$" .. value)
+	end
+	if cfg.ShowKind and kind then
+		table.insert(rest, tostring(kind))
+	end
+	if cfg.ShowDistance then
+		table.insert(rest, math.floor(dist + 0.5) .. "m")
+	end
+	local color = cfg.Color
+	if cfg.ValueColors then
+		if value >= cfg.HighValue then
+			color = cfg.HighColor
+		elseif value >= cfg.MidValue then
+			color = cfg.MidColor
+		else
+			color = cfg.LowColor
+		end
+	end
+	if status == "missing" then
+		if cfg.IndexMark then
+			color = cfg.IndexColor
+		end
+		table.insert(rest, 1, "图鉴未解锁")
+	end
+	local first = cfg.ShowName and name or nil
+	return true, compose(first, rest, cfg.MultiLine), color
+end
+
+local function scan()
+	local seen = {}
+	for key, cat in Cats do
+		if Config.Master and cat.Cfg.Enabled then
+			local folder = resolvePath(cat.Path)
+			if folder then
+				local set = {}
+				if cat.Kind == "Loot" then
+					collectLoot(folder, set)
+				elseif cat.Kind == "Humanoid" then
+					collectHumanoids(folder, set)
+				else
+					collectObjects(folder, set)
+				end
+				for inst in set do
+					seen[inst] = true
+					if not Entries[inst] then
+						newEntry(inst, key)
+					end
+				end
+			end
+		end
+	end
+	for inst in Entries do
+		if not seen[inst] or not inst:IsDescendantOf(workspace) then
+			destroyEntry(inst)
+		end
+	end
+end
+
+local function update()
+	local character = LocalPlayer.Character
+	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+	local origin = rootPart and rootPart.Position or Camera.CFrame.Position
+	local ranked = {}
+
+	for inst, entry in Entries do
+		local cat = Cats[entry.Key]
+		local cfg = cat.Cfg
+		local show = Config.Master and cfg.Enabled and inst.Parent ~= nil and entry.Adornee.Parent ~= nil
+		local dist = 0
+		local text, color
+		if show then
+			dist = (entry.Adornee.Position - origin).Magnitude
+			show = dist <= cfg.MaxDistance
+		end
+		if show then
+			if cat.Kind == "Humanoid" then
+				show, text, color = describeHumanoid(entry, cfg, dist)
+			elseif cat.Kind == "Loot" then
+				show, text, color = describeLoot(entry, cfg, dist)
+			else
+				show, text, color = describeObject(entry, cfg, dist)
+			end
+		end
+		if show then
+			local textOn = cfg.Mode ~= "仅高亮" and text ~= ""
+			local shapesOn = cfg.Mode ~= "仅文字"
+			local top = inst:GetPivot().Position.Y + entry.Half
+			entry.Billboard.StudsOffsetWorldSpace = Vector3.new(0, top - entry.Adornee.Position.Y + cfg.TextOffset, 0)
+			entry.Label.Text = text
+			entry.Label.Font = Config.Font
+			entry.Label.TextSize = cfg.TextSize
+			entry.Label.TextColor3 = cfg.TextColor
+			entry.Label.TextStrokeTransparency = Config.StrokeTransparency
+			entry.Billboard.Enabled = textOn
+
+			local hl = entry.Highlight
+			hl.FillColor = color
+			hl.OutlineColor = color
+			hl.FillTransparency = cfg.FillTransparency
+			hl.OutlineTransparency = cfg.OutlineTransparency
+
+			local box = entry.Box
+			if shapesOn and cfg.Style ~= "高亮" then
+				local cf, size = getBounds(inst)
+				box.CFrame = entry.Adornee.CFrame:ToObjectSpace(cf)
+				box.Size = size
+				box.Color3 = color
+				box.Transparency = cfg.FillTransparency
+				box.Visible = true
+			else
+				box.Visible = false
+			end
+
+			if shapesOn and cfg.Style ~= "方框" then
+				table.insert(ranked, {Entry = entry, Dist = dist})
+			else
+				hl.Enabled = false
+			end
+		else
+			entry.Billboard.Enabled = false
+			entry.Highlight.Enabled = false
+			entry.Box.Visible = false
+		end
+	end
+
+	table.sort(ranked, function(a, b)
+		return a.Dist < b.Dist
+	end)
+	for index, item in ranked do
+		item.Entry.Highlight.Enabled = index <= Config.HighlightLimit
+	end
+end
+
+task.spawn(function()
+	while Running do
+		pcall(scan)
+		task.wait(Config.ScanInterval)
+	end
+end)
+
+task.spawn(function()
+	while Running do
+		pcall(update)
+		task.wait(Config.UpdateInterval)
+	end
+end)
+
+local Auto = {
+	Enabled = false,
+	Npcs = true,
+	Guards = false,
+	Police = false,
+	MaxDistance = 300,
+	Interval = 0.25,
+	Part = "头部",
+	Priority = "最近",
+	WallCheck = true,
+	NeedTool = true,
+	LastFire = -math.huge
+}
+
+local Melee = {
+	Enabled = false,
+	Npcs = true,
+	Guards = true,
+	Police = true,
+	MaxDistance = 10,
+	Interval = 0.85,
+	Part = "头部",
+	Priority = "最近",
+	WallCheck = false,
+	NeedTool = true,
+	ToolKey = "",
+	LastFire = -math.huge
+}
+
+local Wand = {
+	Enabled = false,
+	Npcs = true,
+	Guards = false,
+	Police = false,
+	MaxDistance = 120,
+	Interval = 0.6,
+	Part = "身体",
+	Priority = "最近",
+	WallCheck = true,
+	NeedTool = true,
+	ToolKey = "",
+	LastFire = -math.huge
+}
+
+local Door = {
+	Enabled = false,
+	House = true,
+	Bank = true,
+	MaxDistance = 10,
+	Interval = 0.9,
+	Count = 1,
+	NeedTool = true,
+	ToolKey = "",
+	LastFire = -math.huge
+}
+
+local GapCache = {}
+local RemoteCache = {}
+local RayParams = RaycastParams.new()
+RayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function getRemote(name)
+	local cached = RemoteCache[name]
+	if cached and cached.Parent then
+		return cached
+	end
+	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	cached = remotes and remotes:FindFirstChild(name)
+	RemoteCache[name] = cached
+	return cached
+end
+
+local function getGap(tool)
+	local cached = GapCache[tool.Name]
+	if cached then
+		return cached
+	end
+	local ok, gap = pcall(function()
+		local module = require(ReplicatedStorage.Shared.GunShot)
+		local gun = module.GUNS[tool.Name] or module.GUNS.Pistol
+		return gun and gun.gap
+	end)
+	if ok and type(gap) == "number" then
+		GapCache[tool.Name] = gap
+		return gap
+	end
+	return 0
+end
+
+local function isAlive(model)
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then
+		return false
+	end
+	if (model:GetAttribute("KnockedOutUntil") or 0) > workspace:GetServerTimeNow() then
+		return false
+	end
+	return true, hum
+end
+
+local function isVisible(origin, part, model, character)
+	local filter = {character, model}
+	local direction = part.Position - origin
+	for _ = 1, 6 do
+		RayParams.FilterDescendantsInstances = filter
+		local result = workspace:Raycast(origin, direction, RayParams)
+		if not result then
+			return true
+		end
+		local inst = result.Instance
+		if inst:IsA("BasePart") and (not inst.CanCollide or inst.Transparency >= 0.95) then
+			table.insert(filter, inst)
+		else
+			return false
+		end
+	end
+	return false
+end
+
+local function pickTarget(origin, character, opts)
+	local bestPart, bestScore
+	local groups = {{"Npcs", opts.Npcs}, {"Guards", opts.Guards}, {"Police", opts.Police}}
+	local partName = opts.Part == "头部" and "Head" or "HumanoidRootPart"
+	for _, group in groups do
+		if group[2] then
+			local folder = workspace:FindFirstChild(group[1])
+			if folder then
+				local set = {}
+				collectHumanoids(folder, set)
+				for model in set do
+					local alive, hum = isAlive(model)
+					if alive then
+						local part = model:FindFirstChild(partName) or model:FindFirstChild("HumanoidRootPart")
+						if part then
+							local dist = (part.Position - origin).Magnitude
+							if dist <= opts.MaxDistance and (not opts.WallCheck or isVisible(origin, part, model, character)) then
+								local score = opts.Priority == "最近" and dist or hum.Health
+								if not bestScore or score < bestScore then
+									bestScore = score
+									bestPart = part
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return bestPart
+end
+
+local function toolAllowed(character, need, key)
+	local tool = character:FindFirstChildOfClass("Tool")
+	if need and not tool then
+		return false
+	end
+	if need and key ~= "" and not string.find(tool.Name:lower(), key, 1, true) then
+		return false
+	end
+	return true, tool
+end
+
+local function distanceToPart(position, part)
+	local rel = part.CFrame:PointToObjectSpace(position)
+	local half = part.Size / 2
+	local clamped = Vector3.new(
+		math.clamp(rel.X, -half.X, half.X),
+		math.clamp(rel.Y, -half.Y, half.Y),
+		math.clamp(rel.Z, -half.Z, half.Z)
+	)
+	return (part.CFrame:PointToWorldSpace(clamped) - position).Magnitude
+end
+
+local function autoFire(character, head)
+	local allowed, tool = toolAllowed(character, Auto.NeedTool, "")
+	if not allowed then
+		return
+	end
+	local gap = tool and getGap(tool) or 0
+	local now = os.clock()
+	if now - Auto.LastFire < math.max(Auto.Interval, gap) then
+		return
+	end
+	local remote = getRemote("GunFire")
+	if not remote then
+		return
+	end
+	local origin = head.Position
+	local part = pickTarget(origin, character, Auto)
+	if not part then
+		return
+	end
+	local aimPosition = part.Position
+	Auto.LastFire = now
+	remote:FireServer((aimPosition - origin).Unit, origin, part, aimPosition)
+end
+
+local function wandFire(character, head)
+	if not toolAllowed(character, Wand.NeedTool, Wand.ToolKey) then
+		return
+	end
+	local now = os.clock()
+	if now - Wand.LastFire < Wand.Interval then
+		return
+	end
+	local remote = getRemote("SnowWand")
+	if not remote then
+		return
+	end
+	local origin = head.Position
+	local part = pickTarget(origin, character, Wand)
+	if not part then
+		return
+	end
+	Wand.LastFire = now
+	remote:FireServer((part.Position - origin).Unit, origin)
+end
+
+local function wandDiagnose(fire)
+	local character = LocalPlayer.Character
+	local head = character and character:FindFirstChild("Head")
+	if not head then
+		return "找不到角色头部"
+	end
+	local lines = {}
+	local tool = character:FindFirstChildOfClass("Tool")
+	table.insert(lines, "手持: " .. (tool and tool.Name or "无"))
+	local remote = getRemote("SnowWand")
+	table.insert(lines, "SnowWand: " .. (remote and remote.ClassName or "未找到"))
+	local probe = {
+		Npcs = Wand.Npcs, Guards = Wand.Guards, Police = Wand.Police,
+		Part = Wand.Part, Priority = Wand.Priority,
+		MaxDistance = Wand.MaxDistance, WallCheck = Wand.WallCheck
+	}
+	local part = pickTarget(head.Position, character, probe)
+	table.insert(lines, "当前设置目标: " .. (part and (part.Parent.Name .. " " .. math.floor((part.Position - head.Position).Magnitude) .. "m") or "无"))
+	probe.MaxDistance = 2000
+	probe.WallCheck = false
+	probe.Npcs, probe.Guards, probe.Police = true, true, true
+	local any = pickTarget(head.Position, character, probe)
+	table.insert(lines, "不限条件最近: " .. (any and (any.Parent.Name .. " " .. math.floor((any.Position - head.Position).Magnitude) .. "m") or "无"))
+	if fire and remote and any then
+		remote:FireServer((any.Position - head.Position).Unit, head.Position)
+		table.insert(lines, "已发射一次")
+	end
+	return table.concat(lines, "\n")
+end
+
+local function meleeAura(character, head)
+	if not toolAllowed(character, Melee.NeedTool, Melee.ToolKey) then
+		return
+	end
+	local now = os.clock()
+	if now - Melee.LastFire < Melee.Interval then
+		return
+	end
+	local remote = getRemote("BatSwing")
+	if not remote then
+		return
+	end
+	local part = pickTarget(head.Position, character, Melee)
+	if not part then
+		return
+	end
+	Melee.LastFire = now
+	remote:FireServer(part)
+end
+
+local function doorAura(character, head)
+	if not toolAllowed(character, Door.NeedTool, Door.ToolKey) then
+		return
+	end
+	local now = os.clock()
+	if now - Door.LastFire < Door.Interval then
+		return
+	end
+	local remote = getRemote("AxeHit")
+	if not remote then
+		return
+	end
+	local tags = {}
+	if Door.House then
+		table.insert(tags, "HouseDoor")
+	end
+	if Door.Bank then
+		table.insert(tags, "BankBadgeDoor")
+	end
+	local seen = {}
+	local list = {}
+	for _, tag in tags do
+		for _, door in CollectionService:GetTagged(tag) do
+			if not seen[door] and door:IsA("BasePart") and door:IsDescendantOf(workspace)
+				and not door:GetAttribute("Broken") and not door:GetAttribute("Cut") then
+				seen[door] = true
+				local dist = distanceToPart(head.Position, door)
+				if dist <= Door.MaxDistance then
+					table.insert(list, {Part = door, Dist = dist})
+				end
+			end
+		end
+	end
+	if #list == 0 then
+		return
+	end
+	table.sort(list, function(a, b)
+		return a.Dist < b.Dist
+	end)
+	Door.LastFire = now
+	for index = 1, math.min(Door.Count, #list) do
+		remote:FireServer(list[index].Part)
+	end
+end
+
+task.spawn(function()
+	while Running do
+		task.wait(0.05)
+		local character = LocalPlayer.Character
+		local head = character and character:FindFirstChild("Head")
+		local hum = character and character:FindFirstChildOfClass("Humanoid")
+		if head and hum and hum.Health > 0 then
+			if Auto.Enabled then
+				pcall(autoFire, character, head)
+			end
+			if Wand.Enabled then
+				pcall(wandFire, character, head)
+			end
+			if Melee.Enabled then
+				pcall(meleeAura, character, head)
+			end
+			if Door.Enabled then
+				pcall(doorAura, character, head)
+			end
+		end
+	end
+end)
+
+local Energy = {
+	Lock = false,
+	God = false,
+	GodApplied = false,
+	AutoDrink = false,
+	LastDrink = -math.huge
+}
+
+task.spawn(function()
+	while Running do
+		task.wait(0.25)
+		local now = workspace:GetServerTimeNow()
+		local current = tonumber(LocalPlayer:GetAttribute("EnergyUntil")) or 0
+		if Energy.Lock and current < now + 600 then
+			pcall(function()
+				LocalPlayer:SetAttribute("EnergyUntil", now + 86400)
+			end)
+		end
+		if Energy.God then
+			if LocalPlayer:GetAttribute("God") ~= true then
+				LocalPlayer:SetAttribute("God", true)
+			end
+			Energy.GodApplied = true
+		elseif Energy.GodApplied then
+			Energy.GodApplied = false
+			LocalPlayer:SetAttribute("God", nil)
+		end
+		if Energy.AutoDrink and current < now + 1 and os.clock() - Energy.LastDrink > 0.6 then
+			local loot = workspace:FindFirstChild("Loot")
+			if loot then
+				for _, item in loot:GetChildren() do
+					if item:GetAttribute("HeldBy") == LocalPlayer.UserId and item:GetAttribute("Kind") == "EnergyDrink" then
+						local remote = getRemote("DrinkEnergy")
+						if remote then
+							Energy.LastDrink = os.clock()
+							remote:FireServer()
+						end
+						break
+					end
+				end
+			end
+		end
+	end
+end)
+
+local function unload()
+	Running = false
+	for inst in Entries do
+		destroyEntry(inst)
+	end
+	Root:Destroy()
+	Library:Destroy()
+end
+
+Library:SetToggleKey(Enum.KeyCode.RightShift)
+
+local Window = Library:CreateWindow({
+	Title = "透视 ESP",
+	Size = Vector2.new(340, 450),
+	InfoBar = {Version = "v1.6.0", Items = {"time", "version"}}
+})
+
+local Tabs = Window:TabBar()
+
+local function buildAppearance(tab, cfg)
+	tab:Separator("数值")
+	tab:SliderInt("最大距离", 50, 5000, cfg.MaxDistance, function(v)
+		cfg.MaxDistance = v
+	end, "%d")
+	tab:SliderInt("文字大小", 8, 28, cfg.TextSize, function(v)
+		cfg.TextSize = v
+	end, "%d")
+	tab:SliderFloat("文字高度偏移", 0, 6, cfg.TextOffset, function(v)
+		cfg.TextOffset = v
+	end, "%.1f")
+	tab:Separator("颜色")
+	tab:ColorEdit("高亮颜色", cfg.Color, function(c)
+		cfg.Color = c
+	end)
+	tab:ColorEdit("文字颜色", cfg.TextColor, function(c)
+		cfg.TextColor = c
+	end)
+	tab:SliderFloat("填充透明度", 0, 1, cfg.FillTransparency, function(v)
+		cfg.FillTransparency = v
+	end, "%.2f")
+	tab:SliderFloat("描边透明度", 0, 1, cfg.OutlineTransparency, function(v)
+		cfg.OutlineTransparency = v
+	end, "%.2f")
+end
+
+local function buildHeader(tab, cfg)
+	tab:Checkbox("启用", cfg.Enabled, function(v)
+		cfg.Enabled = v
+	end)
+	tab:Combo("显示模式", {"全部", "仅文字", "仅高亮"}, cfg.Mode, function(v)
+		cfg.Mode = v
+	end)
+	tab:Combo("高亮样式 (方框可穿墙)", {"高亮", "方框", "两者"}, cfg.Style, function(v)
+		cfg.Style = v
+	end)
+end
+
+local function buildHumanoidTab(tab, cfg)
+	buildHeader(tab, cfg)
+	tab:Separator("显示内容")
+	tab:Checkbox("名称", cfg.ShowName, function(v)
+		cfg.ShowName = v
+	end)
+	tab:Checkbox("血量", cfg.ShowHealth, function(v)
+		cfg.ShowHealth = v
+	end)
+	tab:Checkbox("距离", cfg.ShowDistance, function(v)
+		cfg.ShowDistance = v
+	end)
+	tab:Checkbox("分行显示", cfg.MultiLine, function(v)
+		cfg.MultiLine = v
+	end)
+	tab:Checkbox("隐藏倒地 / 死亡", cfg.HideDead, function(v)
+		cfg.HideDead = v
+	end)
+	buildAppearance(tab, cfg)
+end
+
+local function buildObjectTab(tab, cfg, title)
+	tab:Separator(title)
+	buildHeader(tab, cfg)
+	tab:Checkbox("名称", cfg.ShowName, function(v)
+		cfg.ShowName = v
+	end)
+	tab:Checkbox("距离", cfg.ShowDistance, function(v)
+		cfg.ShowDistance = v
+	end)
+	tab:Checkbox("分行显示", cfg.MultiLine, function(v)
+		cfg.MultiLine = v
+	end)
+	buildAppearance(tab, cfg)
+end
+
+local Locked = Tabs:Tab("锁定区")
+local Gate = Locked:Lock({Title = "全部功能已锁定", Hint = "输入卡密解锁", Key = "chinzhuoxuan", Relock = true})
+
+local SubTabs = Gate:TabBar()
+
+local OverviewTab = SubTabs:Tab("总览")
+local NpcTab = SubTabs:Tab("NPC")
+local GuardTab = SubTabs:Tab("守卫")
+local PoliceTab = SubTabs:Tab("警察")
+local LootTab = SubTabs:Tab("物品")
+local SceneTab = SubTabs:Tab("场景")
+local AutoTab = SubTabs:Tab("攻击")
+
+OverviewTab:Checkbox("总开关", Config.Master, function(v)
+	Config.Master = v
+end)
+OverviewTab:Separator("性能")
+OverviewTab:SliderFloat("扫描间隔 (秒)", 0.2, 5, Config.ScanInterval, function(v)
+	Config.ScanInterval = v
+end, "%.1f")
+OverviewTab:SliderFloat("刷新间隔 (秒)", 0.03, 0.5, Config.UpdateInterval, function(v)
+	Config.UpdateInterval = v
+end, "%.2f")
+OverviewTab:SliderInt("高亮数量上限", 1, 31, Config.HighlightLimit, function(v)
+	Config.HighlightLimit = v
+end, "%d")
+OverviewTab:Separator("文字")
+OverviewTab:Combo("字体", {"粗体", "代码", "无衬线", "街机"}, "粗体", function(v)
+	Config.Font = Fonts[v] or Enum.Font.GothamBold
+end)
+OverviewTab:SliderFloat("文字描边透明度", 0, 1, Config.StrokeTransparency, function(v)
+	Config.StrokeTransparency = v
+end, "%.2f")
+OverviewTab:Separator("角色")
+OverviewTab:Checkbox("无限体力 (God 属性, 无特效)", Energy.God, function(v)
+	Energy.God = v
+end)
+OverviewTab:Checkbox("能量饮料效果常驻 (本地)", Energy.Lock, function(v)
+	Energy.Lock = v
+end)
+OverviewTab:Checkbox("手持能量饮料时自动喝", Energy.AutoDrink, function(v)
+	Energy.AutoDrink = v
+end)
+OverviewTab:Separator("界面")
+OverviewTab:Keybind("菜单按键", Enum.KeyCode.RightShift, function(key)
+	if key then
+		Library:SetToggleKey(key)
+	end
+end)
+OverviewTab:Button("卸载脚本", function()
+	unload()
+end, Color3.fromRGB(170, 60, 60))
+
+buildHumanoidTab(NpcTab, Cats.Npcs.Cfg)
+buildHumanoidTab(GuardTab, Cats.Guards.Cfg)
+buildHumanoidTab(PoliceTab, Cats.Police.Cfg)
+
+local LootCfg = Cats.Loot.Cfg
+
+buildHeader(LootTab, LootCfg)
+LootTab:Separator("显示内容")
+LootTab:Checkbox("名称", LootCfg.ShowName, function(v)
+	LootCfg.ShowName = v
+end)
+LootTab:Checkbox("价格", LootCfg.ShowPrice, function(v)
+	LootCfg.ShowPrice = v
+end)
+LootTab:Checkbox("类型", LootCfg.ShowKind, function(v)
+	LootCfg.ShowKind = v
+end)
+LootTab:Checkbox("距离", LootCfg.ShowDistance, function(v)
+	LootCfg.ShowDistance = v
+end)
+LootTab:Checkbox("分行显示", LootCfg.MultiLine, function(v)
+	LootCfg.MultiLine = v
+end)
+LootTab:Checkbox("隐藏被拿起的物品", LootCfg.HideHeld, function(v)
+	LootCfg.HideHeld = v
+end)
+LootTab:Separator("Index 图鉴")
+LootTab:Checkbox("只显示图鉴未解锁的物品", LootCfg.IndexOnly, function(v)
+	LootCfg.IndexOnly = v
+end)
+LootTab:Checkbox("未解锁物品标记并换色", LootCfg.IndexMark, function(v)
+	LootCfg.IndexMark = v
+end)
+LootTab:ColorEdit("未解锁颜色", LootCfg.IndexColor, function(c)
+	LootCfg.IndexColor = c
+end)
+LootTab:Button("查看未解锁列表", function()
+	refreshIndex(true)
+	if not IndexState.Ready then
+		Library:Notify({Title = "Index 图鉴", Content = "没找到图鉴界面数据，请先去商店电脑点开一次 Item Index", Type = "Error"})
+		return
+	end
+	local total = 0
+	for _ in IndexState.All do
+		total = total + 1
+	end
+	local shown = {}
+	for index, id in IndexState.List do
+		if index > 40 then
+			table.insert(shown, "...")
+			break
+		end
+		table.insert(shown, id)
+	end
+	Library:Notify({
+		Title = "未解锁 " .. #IndexState.List .. " / 共 " .. total,
+		Content = #shown > 0 and table.concat(shown, ", ") or "全部已解锁",
+		Duration = 12
+	})
+end)
+LootTab:Separator("过滤")
+LootTab:InputNumber("最低价格", LootCfg.MinValue, function(v)
+	LootCfg.MinValue = tonumber(v) or 0
+end, 10, 0, 1000000)
+LootTab:InputNumber("最高价格 (0 不限)", LootCfg.MaxValue, function(v)
+	LootCfg.MaxValue = tonumber(v) or 0
+end, 10, 0, 1000000)
+LootTab:InputText("只显示关键词", "", function(text)
+	LootCfg.Whitelist = parseKeywords(text)
+end, "多个用逗号分隔")
+LootTab:InputText("排除关键词", "", function(text)
+	LootCfg.Blacklist = parseKeywords(text)
+end, "多个用逗号分隔")
+LootTab:Separator("按价值变色")
+LootTab:Checkbox("启用价值变色", LootCfg.ValueColors, function(v)
+	LootCfg.ValueColors = v
+end)
+LootTab:InputNumber("中价起点", LootCfg.MidValue, function(v)
+	LootCfg.MidValue = tonumber(v) or 0
+end, 10, 0, 1000000)
+LootTab:InputNumber("高价起点", LootCfg.HighValue, function(v)
+	LootCfg.HighValue = tonumber(v) or 0
+end, 10, 0, 1000000)
+LootTab:ColorEdit("低价颜色", LootCfg.LowColor, function(c)
+	LootCfg.LowColor = c
+end)
+LootTab:ColorEdit("中价颜色", LootCfg.MidColor, function(c)
+	LootCfg.MidColor = c
+end)
+LootTab:ColorEdit("高价颜色", LootCfg.HighColor, function(c)
+	LootCfg.HighColor = c
+end)
+buildAppearance(LootTab, LootCfg)
+
+buildObjectTab(SceneTab, Cats.Atms.Cfg, "ATM 透视")
+buildObjectTab(SceneTab, Cats.Cars.Cfg, "汽车透视")
+
+AutoTab:Separator("自动开枪")
+AutoTab:Checkbox("自动攻击", Auto.Enabled, function(v)
+	Auto.Enabled = v
+end)
+AutoTab:Checkbox("攻击 NPC", Auto.Npcs, function(v)
+	Auto.Npcs = v
+end)
+AutoTab:Checkbox("攻击守卫", Auto.Guards, function(v)
+	Auto.Guards = v
+end)
+AutoTab:Checkbox("攻击警察", Auto.Police, function(v)
+	Auto.Police = v
+end)
+AutoTab:Combo("瞄准部位", {"头部", "身体"}, Auto.Part, function(v)
+	Auto.Part = v
+end)
+AutoTab:Combo("目标优先级", {"最近", "最低血量"}, Auto.Priority, function(v)
+	Auto.Priority = v
+end)
+AutoTab:SliderInt("最大距离", 20, 1000, Auto.MaxDistance, function(v)
+	Auto.MaxDistance = v
+end, "%d")
+AutoTab:SliderFloat("攻击间隔 (秒)", 0.05, 2, Auto.Interval, function(v)
+	Auto.Interval = v
+end, "%.2f")
+AutoTab:Checkbox("穿墙检测", Auto.WallCheck, function(v)
+	Auto.WallCheck = v
+end)
+AutoTab:Checkbox("需要手持武器", Auto.NeedTool, function(v)
+	Auto.NeedTool = v
+end)
+
+AutoTab:Separator("圣诞魔杖 (SnowWand)")
+AutoTab:Checkbox("启用魔杖自动攻击", Wand.Enabled, function(v)
+	Wand.Enabled = v
+end)
+AutoTab:Checkbox("魔杖目标 NPC", Wand.Npcs, function(v)
+	Wand.Npcs = v
+end)
+AutoTab:Checkbox("魔杖目标守卫", Wand.Guards, function(v)
+	Wand.Guards = v
+end)
+AutoTab:Checkbox("魔杖目标警察", Wand.Police, function(v)
+	Wand.Police = v
+end)
+AutoTab:Combo("魔杖瞄准部位", {"头部", "身体"}, Wand.Part, function(v)
+	Wand.Part = v
+end)
+AutoTab:Combo("魔杖优先级", {"最近", "最低血量"}, Wand.Priority, function(v)
+	Wand.Priority = v
+end)
+AutoTab:SliderInt("魔杖最大距离", 10, 500, Wand.MaxDistance, function(v)
+	Wand.MaxDistance = v
+end, "%d")
+AutoTab:SliderFloat("魔杖攻击间隔 (秒)", 0.1, 3, Wand.Interval, function(v)
+	Wand.Interval = v
+end, "%.2f")
+AutoTab:Checkbox("魔杖穿墙检测", Wand.WallCheck, function(v)
+	Wand.WallCheck = v
+end)
+AutoTab:Checkbox("魔杖需要手持工具", Wand.NeedTool, function(v)
+	Wand.NeedTool = v
+end)
+AutoTab:InputText("魔杖工具名关键词 (留空不限)", "", function(text)
+	Wand.ToolKey = tostring(text or ""):lower()
+end, "例如 wand")
+
+AutoTab:Button("检测魔杖状态", function()
+	Library:Notify({Title = "魔杖检测", Content = wandDiagnose(false), Duration = 8})
+end)
+AutoTab:Button("测试发射一次 (最近目标)", function()
+	Library:Notify({Title = "魔杖测试", Content = wandDiagnose(true), Duration = 8})
+end)
+
+AutoTab:Separator("近战光环")
+AutoTab:Checkbox("启用近战光环", Melee.Enabled, function(v)
+	Melee.Enabled = v
+end)
+AutoTab:Checkbox("目标 NPC", Melee.Npcs, function(v)
+	Melee.Npcs = v
+end)
+AutoTab:Checkbox("目标守卫", Melee.Guards, function(v)
+	Melee.Guards = v
+end)
+AutoTab:Checkbox("目标警察", Melee.Police, function(v)
+	Melee.Police = v
+end)
+AutoTab:Combo("命中部位", {"头部", "身体"}, Melee.Part, function(v)
+	Melee.Part = v
+end)
+AutoTab:Combo("优先级", {"最近", "最低血量"}, Melee.Priority, function(v)
+	Melee.Priority = v
+end)
+AutoTab:SliderInt("光环范围", 4, 40, Melee.MaxDistance, function(v)
+	Melee.MaxDistance = v
+end, "%d")
+AutoTab:SliderFloat("挥击间隔 (秒)", 0.2, 3, Melee.Interval, function(v)
+	Melee.Interval = v
+end, "%.2f")
+AutoTab:Checkbox("穿墙检测 ", Melee.WallCheck, function(v)
+	Melee.WallCheck = v
+end)
+AutoTab:Checkbox("需要手持工具 ", Melee.NeedTool, function(v)
+	Melee.NeedTool = v
+end)
+AutoTab:InputText("工具名关键词 (留空不限)", "", function(text)
+	Melee.ToolKey = tostring(text or ""):lower()
+end, "例如 bat")
+
+AutoTab:Separator("门光环")
+AutoTab:Checkbox("启用门光环", Door.Enabled, function(v)
+	Door.Enabled = v
+end)
+AutoTab:Checkbox("房屋门", Door.House, function(v)
+	Door.House = v
+end)
+AutoTab:Checkbox("银行门", Door.Bank, function(v)
+	Door.Bank = v
+end)
+AutoTab:SliderInt("光环范围 ", 4, 40, Door.MaxDistance, function(v)
+	Door.MaxDistance = v
+end, "%d")
+AutoTab:SliderFloat("攻击间隔 (秒) ", 0.2, 3, Door.Interval, function(v)
+	Door.Interval = v
+end, "%.2f")
+AutoTab:SliderInt("每次攻击数量", 1, 5, Door.Count, function(v)
+	Door.Count = v
+end, "%d")
+AutoTab:Checkbox("需要手持工具", Door.NeedTool, function(v)
+	Door.NeedTool = v
+end)
+AutoTab:InputText("工具名关键词 (留空不限) ", "", function(text)
+	Door.ToolKey = tostring(text or ""):lower()
+end, "例如 axe")
