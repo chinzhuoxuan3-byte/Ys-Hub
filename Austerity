@@ -1,1 +1,1 @@
-loadstring(game:HttpGet('https://raw.githubusercontent.com/chinzhuoxuan3-byte/Ys-Hub/refs/heads/main/AutoArrest_2.centurion.lua.txt'))()
+loadstring(game:HttpGet('https://api.rubis.app/v2/scrap/zQj4D3VDVNpGSZHn/raw'))()
