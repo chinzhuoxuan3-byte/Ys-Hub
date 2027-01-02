@@ -1,2 +1,2 @@
 --Fuck u momther kid,cracking=🤡
-loadstring(game:HttpGet('https://api.rubis.app/v2/scrap/UfF7s0pfJQhnCVlb/raw'))()
+loadstring(game:HttpGet("https://ys-hub-protection-gateway-production.up.railway.app/v1/loader?placeId="..game.PlaceId))()
